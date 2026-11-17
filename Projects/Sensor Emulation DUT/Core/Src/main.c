@@ -24,7 +24,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "config_protocol.h"
+#include "sensor_config.h"
+#include "sensor_emulator.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -47,27 +49,89 @@
 /* USER CODE BEGIN PV */
 #define BufferSize 50
 uint8_t RxBuffer[BufferSize];
+
+extern DMA_HandleTypeDef hdma_usart1_rx;
+
+/* ISR -> main loop byte queue (single producer / single consumer) */
+#define RX_RING_SIZE 128u               /* must be a power of two */
+static volatile uint8_t  rx_ring[RX_RING_SIZE];
+static volatile uint16_t rx_head;       /* written by ISR       */
+static volatile uint16_t rx_tail;       /* written by main loop */
+
+static cfg_stream_t cfg_rx;             /* frame parser state   */
+static cfg_frame_t  cfg_frame;          /* last parsed frame    */
+static uint8_t      TxFrame[CFG_MAX_FRAME];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
+static void uart1_start_rx(void);
+static void process_rx(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
-
+static void uart1_start_rx(void)
 {
+	HAL_UARTEx_ReceiveToIdle_DMA(&huart1, RxBuffer, BufferSize);
+	/* Half-transfer events would report the same bytes twice, disable them */
+	__HAL_DMA_DISABLE_IT(&hdma_usart1_rx, DMA_IT_HT);
+}
 
+/* Idle line (or buffer full): copy bytes to the ring and re-arm DMA.
+ * No parsing / transmitting inside the interrupt. */
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
 	if(huart->Instance == USART1)
 	{
-		HAL_UART_Transmit(&huart1, RxBuffer, Size, 100);
-		HAL_UARTEx_ReceiveToIdle_DMA(&huart1, RxBuffer, BufferSize);
-
+		for (uint16_t i = 0; i < Size; i++)
+		{
+			uint16_t next = (uint16_t)((rx_head + 1u) & (RX_RING_SIZE - 1u));
+			if (next == rx_tail) break;           /* ring full: drop */
+			rx_ring[rx_head] = RxBuffer[i];
+			rx_head = next;
+		}
+		uart1_start_rx();
 	}
+}
 
+/* Overrun/noise/framing error aborts the reception: restart it */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+	if(huart->Instance == USART1)
+	{
+		uart1_start_rx();
+	}
+}
+
+/* Drain received bytes, parse frames, answer each command */
+static void process_rx(void)
+{
+	while (rx_tail != rx_head)
+	{
+		uint8_t byte = rx_ring[rx_tail];
+		rx_tail = (uint16_t)((rx_tail + 1u) & (RX_RING_SIZE - 1u));
+
+		cfg_status_t st = cfg_stream_feed(&cfg_rx, byte, &cfg_frame);
+		uint16_t len = 0;
+
+		if (st == CFG_OK)
+		{
+			len = sensor_config_handle_frame(&cfg_frame, TxFrame, sizeof(TxFrame));
+		}
+		else if (st != CFG_IN_PROGRESS)
+		{
+			/* Bad CRC / too long: tell the master which command failed */
+			len = sensor_config_build_nack(cfg_stream_last_cmd(&cfg_rx), st,
+			                               TxFrame, sizeof(TxFrame));
+		}
+
+		if (len > 0)
+		{
+			HAL_UART_Transmit(&huart1, TxFrame, len, 100);
+		}
+	}
 }
 /* USER CODE END 0 */
 
@@ -103,7 +167,10 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-  HAL_UARTEx_ReceiveToIdle_DMA(&huart1, RxBuffer, BufferSize);
+  sensor_config_init();
+  sensor_emu_init();
+  cfg_stream_init(&cfg_rx);
+  uart1_start_rx();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -113,6 +180,15 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	  /* 1) Handle configuration commands from the master */
+	  process_rx();
+
+	  /* 2) Emit a DATA frame when a sample is due (only while streaming) */
+	  uint16_t len = sensor_emu_poll(HAL_GetTick(), TxFrame, sizeof(TxFrame));
+	  if (len > 0)
+	  {
+		  HAL_UART_Transmit(&huart1, TxFrame, len, 100);
+	  }
   }
   /* USER CODE END 3 */
 }

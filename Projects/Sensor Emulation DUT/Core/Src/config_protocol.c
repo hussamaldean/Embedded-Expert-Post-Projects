@@ -60,3 +60,55 @@ cfg_status_t cfg_parse_frame(const uint8_t *buf,
     }
     return CFG_OK;
 }
+
+void cfg_stream_init(cfg_stream_t *s)
+{
+    if (s == NULL) return;
+    s->state = CFG_RX_WAIT_START;
+    s->idx   = 0;
+    s->len   = 0;
+}
+
+cfg_status_t cfg_stream_feed(cfg_stream_t *s, uint8_t byte, cfg_frame_t *frame)
+{
+    if ((s == NULL) || (frame == NULL)) return CFG_ERR_TOO_SHORT;
+
+    switch (s->state) {
+        case CFG_RX_WAIT_START:
+            if (byte == CFG_START_BYTE) {
+                s->idx = 0;
+                s->buf[s->idx++] = byte;
+                s->state = CFG_RX_CMD;
+            }
+            return CFG_IN_PROGRESS;          /* noise before START is ignored */
+
+        case CFG_RX_CMD:
+            s->buf[s->idx++] = byte;
+            s->state = CFG_RX_LEN;
+            return CFG_IN_PROGRESS;
+
+        case CFG_RX_LEN:
+            if (byte > CFG_MAX_PAYLOAD) {
+                s->state = CFG_RX_WAIT_START;
+                return CFG_ERR_TOO_LONG;
+            }
+            s->buf[s->idx++] = byte;
+            s->len   = byte;
+            s->state = (byte == 0) ? CFG_RX_CRC : CFG_RX_PAYLOAD;
+            return CFG_IN_PROGRESS;
+
+        case CFG_RX_PAYLOAD:
+            s->buf[s->idx++] = byte;
+            if (s->idx == (uint16_t)(3 + s->len)) {
+                s->state = CFG_RX_CRC;
+            }
+            return CFG_IN_PROGRESS;
+
+        case CFG_RX_CRC:
+        default:
+            s->buf[s->idx++] = byte;
+            s->state = CFG_RX_WAIT_START;
+            /* Re-use the block parser for the final validation */
+            return cfg_parse_frame(s->buf, s->idx, frame);
+    }
+}

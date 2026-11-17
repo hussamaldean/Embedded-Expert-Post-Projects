@@ -2,12 +2,12 @@
 #include <string.h>
 
 static sensor_config_t g_cfg;
-static cfg_frame_t     g_frame;
 
 void sensor_config_init(void)
 {
     g_cfg.sample_rate = 10;
     g_cfg.threshold   = 50;
+    g_cfg.streaming   = 0;
     g_cfg.reserved    = 0;
 }
 
@@ -16,29 +16,55 @@ const sensor_config_t *sensor_config_get(void)
     return &g_cfg;
 }
 
-/* --- Payload layouts ---
- *   CMD_WRITE: [sample_rate, threshold]
- *   CMD_READ : (none)
- */
-uint8_t sensor_config_handle_rx(const uint8_t *buf, uint16_t size)
+static uint16_t build_ack(uint8_t cmd, uint8_t *tx, uint16_t tx_max)
 {
-    cfg_status_t st = cfg_parse_frame(buf, size, &g_frame);
-    if (st != CFG_OK) {
-        return CFG_NACK;
-    }
+    if (tx_max < CFG_FRAME_OVERHEAD + 1) return 0;
+    return cfg_build_frame(tx, CFG_ACK, &cmd, 1);
+}
 
-    switch (g_frame.cmd) {
-        case CFG_CMD_WRITE:
-            if (g_frame.length < 2) return CFG_NACK;
-            g_cfg.sample_rate = g_frame.payload[0];
-            g_cfg.threshold   = g_frame.payload[1];
-            return CFG_ACK;
+uint16_t sensor_config_build_nack(uint8_t cmd, cfg_status_t err,
+                                  uint8_t *tx, uint16_t tx_max)
+{
+    uint8_t p[2] = { cmd, (uint8_t)err };
+    if (tx_max < CFG_FRAME_OVERHEAD + 2) return 0;
+    return cfg_build_frame(tx, CFG_NACK, p, 2);
+}
 
-        case CFG_CMD_READ:
-            /* Read-back will be implemented next step */
-            return CFG_ACK;
+uint16_t sensor_config_handle_frame(const cfg_frame_t *frame,
+                                    uint8_t *tx, uint16_t tx_max)
+{
+    if ((frame == NULL) || (tx == NULL)) return 0;
+
+    switch (frame->cmd) {
+        case CFG_CMD_WRITE: {
+            if (frame->length < 2) {
+                return sensor_config_build_nack(frame->cmd, CFG_ERR_BAD_PAYLOAD, tx, tx_max);
+            }
+            uint8_t rate = frame->payload[0];
+            if ((rate < SENSOR_RATE_MIN) || (rate > SENSOR_RATE_MAX)) {
+                return sensor_config_build_nack(frame->cmd, CFG_ERR_BAD_PAYLOAD, tx, tx_max);
+            }
+            g_cfg.sample_rate = rate;
+            g_cfg.threshold   = frame->payload[1];
+            return build_ack(frame->cmd, tx, tx_max);
+        }
+
+        case CFG_CMD_READ: {
+            /* The read-back frame itself acts as the acknowledgement */
+            uint8_t p[3] = { g_cfg.sample_rate, g_cfg.threshold, g_cfg.streaming };
+            if (tx_max < CFG_FRAME_OVERHEAD + sizeof(p)) return 0;
+            return cfg_build_frame(tx, CFG_CMD_READ, p, sizeof(p));
+        }
+
+        case CFG_CMD_START:
+            g_cfg.streaming = 1;
+            return build_ack(frame->cmd, tx, tx_max);
+
+        case CFG_CMD_STOP:
+            g_cfg.streaming = 0;
+            return build_ack(frame->cmd, tx, tx_max);
 
         default:
-            return CFG_NACK;
+            return sensor_config_build_nack(frame->cmd, CFG_ERR_UNKNOWN_CMD, tx, tx_max);
     }
 }
