@@ -3,6 +3,10 @@
 
 #include "stdint.h"
 
+#define CS_LOW()    LL_GPIO_ResetOutputPin(GPIOA, LL_GPIO_PIN_0)
+#define CS_HIGH()   LL_GPIO_SetOutputPin(GPIOA, LL_GPIO_PIN_0)
+
+
 typedef enum
 {
 	accl_2g=0,

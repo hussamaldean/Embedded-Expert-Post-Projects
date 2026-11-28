@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
 #include "spi.h"
 #include "gpio.h"
 
@@ -45,6 +46,13 @@
 
 /* USER CODE BEGIN PV */
 accleration_values_t accleration_values;
+
+
+#define DataSize 5
+uint8_t dataBuffer[DataSize];
+
+volatile uint8_t spi1_tx_cmplt=0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -55,7 +63,11 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+void spi_tx_completed(void)
+{
+	spi1_tx_cmplt=1;
 
+}
 /* USER CODE END 0 */
 
 /**
@@ -87,9 +99,15 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_SPI1_Init();
   /* USER CODE BEGIN 2 */
-  adxl345_init(accl_4g);
+  //adxl345_init(accl_4g);
+
+  for (int i=0;i< DataSize; i++)
+  {
+    dataBuffer[i]=i+1;
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -99,9 +117,14 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  adxl345_update();
-	  adxl345_get_values(&accleration_values);
-	  HAL_Delay(50);
+	  //adxl345_update();
+	  //adxl345_get_values(&accleration_values);
+	  //HAL_Delay(50);
+	  CS_LOW();
+	  SPI_TransmitBytes_DMA(SPI1, dataBuffer, DataSize);
+	  while(spi1_tx_cmplt==0);
+	  spi1_tx_cmplt=0;
+	  CS_HIGH();
 
 
   }

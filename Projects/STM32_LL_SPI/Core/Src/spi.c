@@ -56,6 +56,31 @@ void MX_SPI1_Init(void)
   GPIO_InitStruct.Alternate = LL_GPIO_AF_5;
   LL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+  /* SPI1 DMA Init */
+
+  /* SPI1_TX Init */
+  LL_DMA_SetChannelSelection(DMA2, LL_DMA_STREAM_3, LL_DMA_CHANNEL_3);
+
+  LL_DMA_SetDataTransferDirection(DMA2, LL_DMA_STREAM_3, LL_DMA_DIRECTION_MEMORY_TO_PERIPH);
+
+  LL_DMA_SetStreamPriorityLevel(DMA2, LL_DMA_STREAM_3, LL_DMA_PRIORITY_LOW);
+
+  LL_DMA_SetMode(DMA2, LL_DMA_STREAM_3, LL_DMA_MODE_NORMAL);
+
+  LL_DMA_SetPeriphIncMode(DMA2, LL_DMA_STREAM_3, LL_DMA_PERIPH_NOINCREMENT);
+
+  LL_DMA_SetMemoryIncMode(DMA2, LL_DMA_STREAM_3, LL_DMA_MEMORY_INCREMENT);
+
+  LL_DMA_SetPeriphSize(DMA2, LL_DMA_STREAM_3, LL_DMA_PDATAALIGN_BYTE);
+
+  LL_DMA_SetMemorySize(DMA2, LL_DMA_STREAM_3, LL_DMA_MDATAALIGN_BYTE);
+
+  LL_DMA_DisableFifoMode(DMA2, LL_DMA_STREAM_3);
+
+  /* SPI1 interrupt Init */
+  NVIC_SetPriority(SPI1_IRQn, NVIC_EncodePriority(NVIC_GetPriorityGrouping(),0, 0));
+  NVIC_EnableIRQ(SPI1_IRQn);
+
   /* USER CODE BEGIN SPI1_Init 1 */
 
   /* USER CODE END SPI1_Init 1 */
@@ -131,5 +156,77 @@ void SPI_ReceiveBytes(SPI_TypeDef *SPIx,  uint8_t *pData, uint16_t Size)
 	    while (LL_SPI_IsActiveFlag_BSY(SPIx)) {}
 
 }
+
+
+__weak void spi_tx_completed(void) { }
+
+
+void SPI_TransmitBytes_DMA(SPI_TypeDef *SPIx, const uint8_t *pData, uint16_t Size)
+{
+    if (Size == 0U)
+    {
+        spi_tx_completed();
+        return;
+    }
+
+    /* Stop and wait for the stream to actually go idle (EN bit clear). */
+    LL_DMA_DisableStream(DMA2, LL_DMA_STREAM_3);
+    while (LL_DMA_IsEnabledStream(DMA2, LL_DMA_STREAM_3)) { }
+
+    /* Clear all Stream 3 flags (F4 LL names are per-stream). */
+    LL_DMA_ClearFlag_TC3 (DMA2);
+    LL_DMA_ClearFlag_HT3 (DMA2);
+    LL_DMA_ClearFlag_TE3 (DMA2);
+    LL_DMA_ClearFlag_DME3(DMA2);
+    LL_DMA_ClearFlag_FE3 (DMA2);
+
+    /* Program source / destination / length (all generic, take Stream arg). */
+    LL_DMA_SetMemoryAddress(DMA2, LL_DMA_STREAM_3, (uint32_t)pData);
+    LL_DMA_SetPeriphAddress(DMA2, LL_DMA_STREAM_3, (uint32_t)&SPIx->DR);
+    LL_DMA_SetDataLength   (DMA2, LL_DMA_STREAM_3, Size);
+
+    /* DMA TC will arm SPI TXEIE inside the DMA ISR. */
+    LL_DMA_EnableIT_TC(DMA2, LL_DMA_STREAM_3);
+    LL_DMA_EnableIT_TE(DMA2, LL_DMA_STREAM_3);
+
+    /* Guard against a stale TXEIE firing before DMA starts. */
+    LL_SPI_DisableIT_TXE(SPIx);
+
+    /* Arm SPI + DMA. */
+    LL_SPI_EnableDMAReq_TX(SPIx);
+    LL_SPI_Enable(SPIx);
+    LL_DMA_EnableStream(DMA2, LL_DMA_STREAM_3);
+}
+
+void DMA2_Stream3_IRQHandler(void)
+{
+    if (LL_DMA_IsActiveFlag_TC3(DMA2))
+    {
+        LL_DMA_ClearFlag_TC3(DMA2);
+        LL_DMA_DisableIT_TC(DMA2, LL_DMA_STREAM_3);
+
+        /* Last byte is in SPI DR but still shifting out.
+           Arm TXEIE so we get one more TXE when the shift reg empties. */
+        LL_SPI_EnableIT_TXE(SPI1);
+    }
+
+    if (LL_DMA_IsActiveFlag_TE3(DMA2))
+    {
+        LL_DMA_ClearFlag_TE3(DMA2);
+        LL_DMA_DisableIT_TE(DMA2, LL_DMA_STREAM_3);
+        /* optional: error handling */
+    }
+}
+
+void SPI1_IRQHandler(void)
+{
+    if (LL_SPI_IsActiveFlag_TXE(SPI1))
+    {
+        LL_SPI_DisableIT_TXE(SPI1);
+        LL_SPI_DisableDMAReq_TX(SPI1);
+        spi_tx_completed();
+    }
+}
+
 /* USER CODE END 1 */
 

@@ -29,7 +29,7 @@ extern "C" {
 #include "main.h"
 
 /* USER CODE BEGIN Includes */
-
+#include "dma.h"
 /* USER CODE END Includes */
 
 /* USER CODE BEGIN Private defines */
@@ -42,6 +42,8 @@ void MX_SPI1_Init(void);
 void SPI_TransmitBytes(SPI_TypeDef *SPIx, const uint8_t *pData, uint16_t Size);
 
 void SPI_ReceiveBytes(SPI_TypeDef *SPIx,  uint8_t *pData, uint16_t Size);
+
+void SPI_TransmitBytes_DMA(SPI_TypeDef *SPIx, const uint8_t *pData, uint16_t Size);
 /* USER CODE END Prototypes */
 
 #ifdef __cplusplus

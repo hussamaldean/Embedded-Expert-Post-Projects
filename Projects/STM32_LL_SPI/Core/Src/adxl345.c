@@ -18,8 +18,7 @@ int16_t x,y,z;
 #define   MULTI_BYTE_EN			0x40
 #define	  READ_OPERATION		0x80
 
-#define CS_LOW()    LL_GPIO_ResetOutputPin(GPIOA, LL_GPIO_PIN_0)
-#define CS_HIGH()   LL_GPIO_SetOutputPin(GPIOA, LL_GPIO_PIN_0)
+
 
 
 static void adxl345_write(uint8_t address, uint8_t value)
