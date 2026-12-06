@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#include "main.h"   /* pulls in stm32xx_hal.h, hspi1, GPIO defs */
+#include "main.h"
 #include "spi.h"
 /* ------------------------------------------------------------------ */
 /* User configuration                                                  */
