@@ -37,7 +37,6 @@ static void ws2812_spi (int GREEN, int RED, int BLUE)
 		else sendData[indx++] = 0b100;  // store 0
 	}
 
-	//SPI1_Transmit( sendData, 24);
 	HAL_SPI_Transmit(&hspi1, sendData, 24, 100);
 }
 
