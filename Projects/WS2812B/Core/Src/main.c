@@ -56,7 +56,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-int i=0;
+
 /* USER CODE END 0 */
 
 /**
@@ -102,7 +102,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
-	for ( i=0;i<NUM_OF_LEDs;i++)
+	for (int i=0;i<NUM_OF_LEDs;i++)
 	{
 		srand(HAL_GetTick());
 		WS2812_Set_LED_Color(i,random()%256,random()%256,random()%256);
@@ -112,7 +112,7 @@ int main(void)
 	}
 	HAL_Delay(200);
 
-	for ( i=NUM_OF_LEDs;i>=0;i--)
+	for (int i=NUM_OF_LEDs;i>=0;i--)
 	{
 		srand(HAL_GetTick());
 		WS2812_Set_LED_Color(i,0,0,0);
