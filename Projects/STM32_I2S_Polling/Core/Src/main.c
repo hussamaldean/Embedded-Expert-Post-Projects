@@ -27,6 +27,7 @@
 /* USER CODE BEGIN Includes */
 #include "math.h"
 #include "CS43L22.h"
+#include "hello_audio.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,20 +37,12 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-//#define dataSize 100
-//
-#define F_SAMPLE	96000.0f
-#define F_OUT		4000.0f
-#define PI 			3.14159f
-
-#define SAMPLES_PER_CYCLE	(F_SAMPLE / F_OUT)  // 24.0
-#define NUM_CYCLES			10
-#define BUFFER_SIZE			((int)(SAMPLES_PER_CYCLE * NUM_CYCLES) * 2)  // *2 for stereo
-
-uint16_t dataI2S[BUFFER_SIZE];  // 480 elements for 10 cycles
-
-float phase_increment = 2.0f * PI / SAMPLES_PER_CYCLE;
-float current_phase = 0.0f;
+/* The DMA streams hello_audio[] straight from flash (16 kHz, stereo interleaved,
+ * 1 s of silence at the end) in circular double-buffer mode.
+ * One DMA transfer is limited to 65535 items, so the array is split into
+ * HELLO_AUDIO_CHUNKS equal chunks. The DMA alternates between its two memory
+ * pointers (M0/M1); while it plays one, the other is pointed at the next chunk. */
+static volatile uint32_t next_chunk = 2;   // chunks 0 and 1 are loaded at start
 
 /* USER CODE END PD */
 
@@ -78,14 +71,67 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s)
+static inline uint32_t Chunk_Addr(uint32_t chunk)
 {
-	if(hi2s->Instance==SPI3)
+	return (uint32_t)&hello_audio[chunk * HELLO_AUDIO_CHUNK_LEN];
+}
+
+/* The buffer that just finished is idle now: point it at the next chunk. */
+static void Audio_Reload(DMA_HandleTypeDef *hdma, HAL_DMA_MemoryTypeDef idle_mem)
+{
+	HAL_DMAEx_ChangeMemory(hdma, Chunk_Addr(next_chunk), idle_mem);
+
+	if (++next_chunk >= HELLO_AUDIO_CHUNKS)
 	{
-		/*For debugging using oscilloscope*/
+		next_chunk = 0;
+	}
+	if (next_chunk == 0)
+	{
+		/*For debugging using oscilloscope: toggles once per message*/
 		HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_0);
 	}
+}
 
+/* M0 finished, DMA is now reading M1 */
+static void Audio_M0Cplt(DMA_HandleTypeDef *hdma)
+{
+	Audio_Reload(hdma, MEMORY0);
+}
+
+/* M1 finished, DMA is now reading M0 */
+static void Audio_M1Cplt(DMA_HandleTypeDef *hdma)
+{
+	Audio_Reload(hdma, MEMORY1);
+}
+
+static void Audio_DmaError(DMA_HandleTypeDef *hdma)
+{
+	Error_Handler();
+}
+
+/* Start endless playback: circular double-buffer DMA from flash into SPI3->DR */
+static void Audio_Start(void)
+{
+	DMA_HandleTypeDef *hdma = hi2s3.hdmatx;   // hdma_spi3_tx, linked in HAL_I2S_MspInit
+
+	hdma->XferCpltCallback       = Audio_M0Cplt;
+	hdma->XferM1CpltCallback     = Audio_M1Cplt;
+	hdma->XferErrorCallback      = Audio_DmaError;
+	hdma->XferHalfCpltCallback   = NULL;   // no half-transfer interrupts needed
+	hdma->XferM1HalfCpltCallback = NULL;
+
+	if (HAL_DMAEx_MultiBufferStart_IT(hdma,
+			Chunk_Addr(0),                       // M0
+			(uint32_t)&hi2s3.Instance->DR,       // I2S data register
+			Chunk_Addr(1),                       // M1
+			HELLO_AUDIO_CHUNK_LEN) != HAL_OK)
+	{
+		Error_Handler();
+	}
+
+	/* Let I2S request data from the DMA, then start the I2S clocks */
+	SET_BIT(hi2s3.Instance->CR2, SPI_CR2_TXDMAEN);
+	__HAL_I2S_ENABLE(&hi2s3);
 }
 
 
@@ -131,29 +177,8 @@ int main(void)
 
 
 
-	float phase_increment = 2.0f * PI / SAMPLES_PER_CYCLE;
-	float current_phase = 0.0f;
-
-	for(uint16_t i=0; i<BUFFER_SIZE/2; i++)  // 240 stereo pairs
-	{
-	    float mySinVal = sinf(current_phase);
-
-	    // Scale to 16-bit signed range
-	    int16_t right_value = (int16_t)(mySinVal * 32000.0f);
-	    int16_t left_value = -right_value;  // Inverted signal
-
-	    dataI2S[i*2] = right_value;      // Right channel
-	    dataI2S[i*2 + 1] = left_value;   // Left channel (inverted)
-
-	    current_phase += phase_increment;
-
-	    // Keep phase in 0 to 2*PI range to prevent floating point drift
-	    if(current_phase >= 2.0f * PI) {
-	        current_phase -= 2.0f * PI;
-	    }
-	}
-
-	HAL_I2S_Transmit_DMA(&hi2s3, dataI2S, BUFFER_SIZE);
+	/* Endless playback from flash; the DMA callbacks swap in the next chunk */
+	Audio_Start();
 
 
   /* USER CODE END 2 */
